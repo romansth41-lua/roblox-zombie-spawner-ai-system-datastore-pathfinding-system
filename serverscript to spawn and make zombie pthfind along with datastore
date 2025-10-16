@@ -1,0 +1,276 @@
+--[[
+    Advanced Luau Zombie AI System
+    Created by: [subtogwromanroblox]{_romanshrestha(dc)}
+
+    Description:
+    This script spawns and controls AI-driven Zombies using PathfindingService.
+    Zombies detect and attack players, dealing 10 damage per hit.
+    Includes multi-point spawning, climbing logic, and DataStore-based kill saving.
+
+    Features:
+    - Pathfinding-based AI movement
+    - Automatic spawner system (Spawner1–Spawner4)
+    - Leaderstats and DataStore saving for kills
+    - Optimized for R6 humanoids
+    - ~230 lines of Luau code
+  
+--]]
+
+
+
+--services
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Players = game:GetService("Players")
+local PathfindingService = game:GetService("PathfindingService")
+local DataStoreService = game:GetService("DataStoreService")
+local Debris = game:GetService("Debris")
+
+--configuartion
+local ZOMBIE_MODEL = ReplicatedStorage:WaitForChild("Zombie")
+local playerDataStore = DataStoreService:GetDataStore("ZombieKills_FinalV1")
+
+local SPAWN_INTERVAL = 6
+local MAX_ZOMBIES = 15
+local DAMAGE = 10
+local DETECTION_RANGE = 85
+local ATTACK_COOLDOWN = 1.4
+local MIN_SPAWN_DISTANCE = 25
+local SAVE_INTERVAL = 10
+
+local pendingSaves = {}
+
+--datastore
+local function createLeaderstats(player)
+	local stats = Instance.new("Folder")
+	stats.Name = "leaderstats"
+	stats.Parent = player
+
+	local kills = Instance.new("IntValue")
+	kills.Name = "ZombieKills"
+	kills.Value = 0
+	kills.Parent = stats
+
+	kills.Changed:Connect(function()
+		pendingSaves[player.UserId] = true
+	end)
+end
+
+local function loadData(player)
+	createLeaderstats(player)
+	local success, data = pcall(function()
+		return playerDataStore:GetAsync("Kills_" .. player.UserId)
+	end)
+	if success and type(data) == "number" then
+		player.leaderstats.ZombieKills.Value = data
+	else
+		warn("No previous data for", player.Name)
+	end
+end
+
+local function saveData(player)
+	local stats = player:FindFirstChild("leaderstats")
+	if not stats then return end
+	local kills = stats:FindFirstChild("ZombieKills")
+	if not kills then return end
+	pcall(function()
+		playerDataStore:SetAsync("Kills_" .. player.UserId, kills.Value)
+	end)
+end
+
+Players.PlayerAdded:Connect(loadData)
+Players.PlayerRemoving:Connect(saveData)
+
+task.spawn(function()
+	while true do
+		task.wait(SAVE_INTERVAL)
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if pendingSaves[plr.UserId] then
+				saveData(plr)
+				pendingSaves[plr.UserId] = nil
+			end
+		end
+	end
+end)
+
+game:BindToClose(function()
+	for _, plr in ipairs(Players:GetPlayers()) do
+		saveData(plr)
+	end
+end)
+
+--helper function
+
+local function findNearestPlayer(zombie)
+	local nearest, dist = nil, DETECTION_RANGE
+	for _, player in ipairs(Players:GetPlayers()) do
+		local char = player.Character
+		if char and char:FindFirstChild("HumanoidRootPart") then
+			local mag = (char.HumanoidRootPart.Position - zombie.HumanoidRootPart.Position).Magnitude
+			if mag < dist then
+				dist = mag
+				nearest = player
+			end
+		end
+	end
+	return nearest
+end
+
+local function attackPlayer(zombie, targetHumanoid, killer)
+	if not targetHumanoid or targetHumanoid.Health <= 0 then return end
+	targetHumanoid:TakeDamage(DAMAGE)
+end
+
+local function onZombieDied(zombie, killer)
+	if killer and killer:FindFirstChild("leaderstats") then
+		killer.leaderstats.ZombieKills.Value += 1
+	end
+	zombie:Destroy()
+end
+
+--zombie spawner
+local function createZombie(spawnPos)
+	local zombie = ZOMBIE_MODEL:Clone()
+	zombie.Parent = workspace
+	zombie:MoveTo(spawnPos + Vector3.new(0, 3, 0))
+
+	local humanoid = zombie:FindFirstChildOfClass("Humanoid")
+	local root = zombie:WaitForChild("HumanoidRootPart")
+
+	if not humanoid then return end
+
+	humanoid.Died:Connect(function()
+		local tag = humanoid:FindFirstChild("creator")
+		local killer = tag and tag.Value
+		onZombieDied(zombie, killer)
+	end)
+
+	-- Zombie AI
+	task.spawn(function()
+		local attackCooldown = false
+		local stuckCounter = 0
+		local lastPos = root.Position
+
+		while humanoid.Health > 0 and zombie.Parent do
+			local target = findNearestPlayer(zombie)
+			if target and target.Character and target.Character:FindFirstChild("HumanoidRootPart") then
+				local targetRoot = target.Character.HumanoidRootPart
+				local path = PathfindingService:CreatePath({
+					AgentHeight = 5,
+					AgentRadius = 2,
+					AgentCanJump = true,
+					AgentJumpHeight = 10,
+					WaypointSpacing = 4
+				})
+				path:ComputeAsync(root.Position, targetRoot.Position)
+
+				if path.Status == Enum.PathStatus.Success then
+					local waypoints = path:GetWaypoints()
+					for _, waypoint in ipairs(waypoints) do
+						if humanoid.Health <= 0 then break end
+						humanoid:MoveTo(waypoint.Position)
+						humanoid.MoveToFinished:Wait(1.5)
+
+						if waypoint.Action == Enum.PathWaypointAction.Jump then
+							humanoid.Jump = true
+						end
+
+						-- If stuck in same position
+						if (root.Position - lastPos).Magnitude < 1 then
+							stuckCounter += 1
+						else
+							stuckCounter = 0
+						end
+
+						if stuckCounter > 3 then
+							humanoid.Jump = true
+							stuckCounter = 0
+						end
+						lastPos = root.Position
+
+						local dist = (targetRoot.Position - root.Position).Magnitude
+						if dist < 4 and not attackCooldown then
+							attackCooldown = true
+							local targetHumanoid = target.Character:FindFirstChildOfClass("Humanoid")
+							if targetHumanoid then
+								attackPlayer(zombie, targetHumanoid, target)
+								local creator = Instance.new("ObjectValue")
+								creator.Name = "creator"
+								creator.Value = target
+								creator.Parent = humanoid
+								Debris:AddItem(creator, 2)
+							end
+							task.delay(ATTACK_COOLDOWN, function()
+								attackCooldown = false
+							end)
+						end
+					end
+				else
+					humanoid.Jump = true
+				end
+			else
+				-- No players nearby: idle wander
+				local wanderPos = root.Position + Vector3.new(math.random(-20, 20), 0, math.random(-20, 20))
+				humanoid:MoveTo(wanderPos)
+				humanoid.MoveToFinished:Wait(2)
+			end
+			task.wait(0.3)
+		end
+	end)
+end
+
+--smart spawner
+local function getValidSpawnLocation()
+	local spawnParts = {}
+	for _, obj in ipairs(workspace:GetChildren()) do
+		if obj:IsA("BasePart") and obj.Name:match("^Spawner") then
+			table.insert(spawnParts, obj)
+		end
+	end
+	if #spawnParts == 0 then
+		warn("No Spawner parts found! Please create parts named Spawner1–4.")
+		return Vector3.new(0, 10, 0)
+	end
+
+	local validSpawns = {}
+	for _, spawn in ipairs(spawnParts) do
+		local tooClose = false
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
+				if (plr.Character.HumanoidRootPart.Position - spawn.Position).Magnitude < MIN_SPAWN_DISTANCE then
+					tooClose = true
+					break
+				end
+			end
+		end
+		if not tooClose then
+			table.insert(validSpawns, spawn)
+		end
+	end
+
+	if #validSpawns == 0 then
+		return spawnParts[math.random(1, #spawnParts)].Position
+	end
+	return validSpawns[math.random(1, #validSpawns)].Position
+end
+
+--main spawner loop
+local function spawnZombies()
+	while true do
+		task.wait(SPAWN_INTERVAL)
+		local zombieCount = 0
+		for _, obj in ipairs(workspace:GetChildren()) do
+			if obj:FindFirstChildOfClass("Humanoid") and obj.Name == "Zombie" then
+				zombieCount += 1
+			end
+		end
+
+		if zombieCount < MAX_ZOMBIES then
+			local pos = getValidSpawnLocation()
+			createZombie(pos)
+		end
+	end
+end
+
+task.spawn(spawnZombies)
+
+print(" Final Zombie AI System loaded successfully!")
