@@ -18,7 +18,7 @@
 
 
 
---services
+--services 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Players = game:GetService("Players")
 local PathfindingService = game:GetService("PathfindingService")
@@ -39,7 +39,7 @@ local SAVE_INTERVAL = 10
 
 local pendingSaves = {}
 
---datastore
+--leaderstats and datastore
 local function createLeaderstats(player)
 	local stats = Instance.new("Folder")
 	stats.Name = "leaderstats"
